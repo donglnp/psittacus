@@ -55,6 +55,15 @@ enum LanguageDetector {
             let latin = letters.filter { $0.isASCII }.count
             if !letters.isEmpty, Double(latin) / Double(letters.count) > 0.5 { scriptFactor = 0.75 }
         }
+        // The Vietnamese model writes another language in Latin letters too, mostly without the
+        // tone marks almost every Vietnamese sentence has.
+        if lang.code == "vi" {
+            let words = text.split(whereSeparator: \.isWhitespace).filter { $0.contains(where: \.isLetter) }
+            let marked = words.filter { w in
+                w.decomposedStringWithCanonicalMapping.unicodeScalars.contains { $0.value >= 0x0300 && $0.value <= 0x036F } || w.contains(where: { "đĐ".contains($0) })
+            }.count
+            if words.count >= 4, Double(marked) / Double(words.count) < 0.25 { scriptFactor = 0.75 }
+        }
         return conf * lengthFactor * scriptFactor
     }
 }

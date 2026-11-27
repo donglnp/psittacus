@@ -1199,7 +1199,7 @@ final class AppModel: ObservableObject {
         let fallback = VoiceCatalog.defaultID(for: language, hasKey: ling.speaks)
         guard let id = settings.speakVoices[VoiceCatalog.key(for: language)] else { return fallback }
         if id.hasPrefix("system:") { return id }
-        if id == "clone" { return VoiceReference.exists && ling.clones ? id : fallback }
+        if id == "clone" { return VoiceReference.exists(for: language) && ling.clones ? id : fallback }
         return VoiceCatalog.remote(for: language).contains { $0.id == id } ? id : fallback
     }
 
@@ -1294,7 +1294,7 @@ final class AppModel: ObservableObject {
         let lang = VoiceCatalog.mingLanguage(for: language)
         if id == "clone" {
             guard ling.clones else { return .system(nil) }
-            guard let ref = VoiceReference.reference() else { return .system(nil) }
+            guard let ref = VoiceReference.reference(for: language) else { return .system(nil) }
             return .stream { [weak self] text in
                 self?.ling.speech(text, voice: nil, reference: ref, language: lang)
                     ?? AsyncThrowingStream { $0.finish(throwing: LingClient.Failure.noKey) }
@@ -2228,16 +2228,20 @@ final class AppModel: ObservableObject {
             // voice:<lang>=<id> chooses ("voice:en=ming:UK_George", "voice:zh=clone"); voice:<lang> logs the choice.
             let kv = arg.split(separator: "=", maxSplits: 1).map(String.init)
             if kv.count == 2 { setVoice(kv[1], for: kv[0]) }
-            debugLog("voice \(kv[0]) → \(voiceID(for: kv[0]) ?? "none") options=\(VoiceCatalog.options(for: kv[0]).map(\.id)) clone=\(VoiceReference.exists)")
+            debugLog("voice \(kv[0]) → \(voiceID(for: kv[0]) ?? "none") options=\(VoiceCatalog.options(for: kv[0]).map(\.id)) clone=\(VoiceReference.exists(for: kv[0]))")
         case "voiceCloneFile":
-            // voiceCloneFile:<wav> uses a recording as "my voice", transcribing it like the sheet does.
+            // voiceCloneFile:<wav>[=<language>] uses a recording as "my voice" for that language (the
+            // room's by default), transcribing it in that language like the sheet does.
+            let fileLang = arg.components(separatedBy: "=")
+            let language = fileLang.count > 1 ? fileLang[1] : speak.targetCode
+            let path = fileLang[0]
             Task {
-                let url = URL(fileURLWithPath: arg)
+                let url = URL(fileURLWithPath: path)
                 guard let f = try? AVAudioFile(forReading: url),
                       let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
-                      (try? f.read(into: buf)) != nil else { debugLog("voiceCloneFile: unreadable"); return }
-                let text = await LoopbackTest.transcribe([buf], locale: settings.speakFromLang.locale)
-                do { try VoiceReference.save(wav: url, text: text) } catch { debugLog("voiceCloneFile: \(error)") }
+                      (try? f.read(into: buf)) != nil else { debugLog("voiceCloneFile: unreadable \(path)"); return }
+                let text = await LoopbackTest.transcribe([buf], locale: speakLocale(forLanguage: language))
+                do { try VoiceReference.save(wav: url, text: text, language: language) } catch { debugLog("voiceCloneFile: \(error)") }
                 let pace = VoiceReference.pace(of: url, text: text)
                 debugLog("voiceCloneFile: saved, transcript \(text.count) chars, pace \(pace.map { String(format: "%.1f", $0) } ?? "-")/s slow=\(pace.map { VoiceReference.isSlow(text: text, pace: $0) } ?? false)")
             }
@@ -2548,6 +2552,15 @@ final class AppModel: ObservableObject {
             r.scale = 2
             if let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: p[1]))
+            }
+        case "voiceCloneRender":
+            // voiceCloneRender:<language>=<png> draws the recording sheet for that language (off screen).
+            let kv = arg.split(separator: "=", maxSplits: 1).map(String.init)
+            guard kv.count == 2 else { break }
+            let r = ImageRenderer(content: VoiceCloneSheet(model: self, settings: settings, language: kv[0]) { _ in })
+            r.scale = 2
+            if let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: kv[1]))
             }
         case "speakTestRender":
             let r = ImageRenderer(content: SpeakTestView(model: self, tester: speakTester, close: {}).background(Color.white))

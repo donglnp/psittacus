@@ -127,6 +127,20 @@ import Testing
         #expect(!HeardText.endsSentence("the growth this quarter was about 3."))
     }
 
+    @Test func vietnameseCountsSyllables() {
+        // Five syllables are two or three words: not yet a line of its own.
+        #expect(!HeardText.endsSentence("Vâng, cảm ơn anh."))
+        #expect(!HeardText.endsSentence("Chúng ta họp lại nhé."))
+        #expect(HeardText.endsSentence("Thứ Tư tuần sau chúng ta chốt kế hoạch nhé."))
+        // French and Portuguese accents aren't Vietnamese.
+        #expect(HeardText.isVietnamese("Chúng ta chốt kế hoạch"))
+        #expect(!HeardText.isVietnamese("Nous avons décidé ça à côté"))
+        #expect(!HeardText.isVietnamese("Não sei, vamos ver amanhã"))
+        #expect(HeardText.endsSentence("Nous avons décidé ça hier."))
+        #expect(HeardText.clauseFrom("vi") > HeardText.clauseFrom("en"))
+        #expect(HeardText.capped("vi") > HeardText.capped("en"))
+    }
+
     @Test func splitAtSentenceEndKeepsTheRunOnForTheNextLine() {
         // Heard in session 20261108-100300: the cut came back a second into the next sentence.
         let s = HeardText.splitAtSentenceEnd("にもこの新型 iPad mini Proモデルが届いたので開封をしていきたいと思います。前回こちらの動画で")

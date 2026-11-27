@@ -59,7 +59,15 @@ enum HeardText {
         guard let last = t.last, "。！？.!?".contains(last), !t.hasSuffix(".."),
               !(last == "." && t.dropLast().last?.isNumber == true) else { return false }
         let cjk = t.unicodeScalars.contains { $0.properties.isIdeographic || (0x3040...0x30FF).contains($0.value) }
-        return cjk ? t.filter(\.isLetter).count >= 12 : t.split(separator: " ").count >= 5
+        // Vietnamese writes a space between syllables: five of them are two or three words.
+        return cjk ? t.filter(\.isLetter).count >= 12 : t.split(separator: " ").count >= (isVietnamese(t) ? 8 : 5)
+    }
+
+    /// Marks only Vietnamese uses among the source languages: ă ơ ư đ, the hook above (ả) and the
+    /// dot below (ạ). French and Portuguese accents (é, ã, ô) alone don't count.
+    static func isVietnamese(_ text: String) -> Bool {
+        if text.contains(where: { "đĐ".contains($0) }) { return true }
+        return text.decomposedStringWithCanonicalMapping.unicodeScalars.contains { [0x0306, 0x031B, 0x0309, 0x0323].contains($0.value) }
     }
 
     /// A line ended at a sentence comes back running into the next one ("…思います。前回こちらの"):
@@ -118,8 +126,10 @@ enum HeardText {
     }
 
     /// A line this long gets a clause cut (`clause`) or, past `capped`, a cut between words.
-    static func clauseFrom(_ code: String) -> Int { code.hasPrefix("zh") ? 24 : (code == "ja" ? 40 : 20) }
-    static func capped(_ code: String) -> Int { ["zh", "ja"].contains(where: code.hasPrefix) ? 60 : 25 }
+    /// Vietnamese counts syllables (a word is one to three): at 20 and 25 its lines were half an
+    /// English one, and each fragment went to translation on its own.
+    static func clauseFrom(_ code: String) -> Int { code.hasPrefix("zh") ? 24 : (code == "ja" ? 40 : (code == "vi" ? 32 : 20)) }
+    static func capped(_ code: String) -> Int { ["zh", "ja"].contains(where: code.hasPrefix) ? 60 : (code == "vi" ? 40 : 25) }
 
     /// Every place in `text` a new line could start, as a character offset, with its kind.
     static func boundaries(_ text: String, language code: String) -> [(at: Int, kind: Boundary)] {

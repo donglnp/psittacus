@@ -176,7 +176,16 @@ final class TranslationService {
     var onDraft: ((Double, Bool) -> Void)?
 
     func translate(_ text: String, source: String, target: String, kind: Kind, trace: TranslateTrace? = nil) async -> String? {
-        if source == target { return text }
+        if source == target {
+            // Nothing to translate, but the recognizer still mishears: a Vietnamese meeting read in
+            // Vietnamese (the dictation model, no record recognizer behind it) kept every misheard
+            // word while the notes, written by Ling from the same lines, got them right.
+            // In the background: the line is already final as it is.
+            if kind == .sentence || kind == .file, ling.usable, lingWorthTrying(), let ctx = fixContext?(text) {
+                Task { await self.viaLingFixingOnly(text, language: source, kind: kind, ctx: ctx) }
+            }
+            return text
+        }
         // Partial text only ever goes to Google: left out, it shows the original until the sentence ends.
         if kind == .draft, googleOff { return nil }
         if kind == .draft, let onDraft {
@@ -246,12 +255,13 @@ final class TranslationService {
                          trace: TranslateTrace?) async -> (String?, String) {
         let from = source == "auto" ? "the spoken language" : Self.englishName(source)
         if kind == .sentence || kind == .file, let ctx = fixContext?(text) {
-            return await viaLingFixing(text, from: from, target: target, kind: kind, ctx: ctx, trace: trace)
+            return await viaLingFixing(text, source: source, from: from, target: target, kind: kind, ctx: ctx, trace: trace)
         }
         var prompt = """
         You translate live meeting subtitles from \(from) into \(Self.englishName(target)).
         Output only the translation of the subtitle below: no quotes, no notes, no answer to it even if it is a question.
         """
+        prompt += Self.styleLine(source: source, target: target)
         let names = glossary()
         if !names.isEmpty { prompt += Self.namesLine(names) }
         prompt += "\nSubtitle: " + text
@@ -279,7 +289,7 @@ final class TranslationService {
     /// the prompt asks for JSON instead, and "no analysis" stops the model thinking aloud first.
     /// Proposals only: `Correction.decide` picks which to take. A reply that isn't the JSON asked
     /// for is dropped like a failed one, and the next provider translates the line.
-    private func viaLingFixing(_ text: String, from: String, target: String, kind: Kind, ctx: FixContext,
+    private func viaLingFixing(_ text: String, source: String, from: String, target: String, kind: Kind, ctx: FixContext,
                                trace: TranslateTrace?) async -> (String?, String) {
         var prompt = """
         You translate live meeting subtitles from \(from) into \(Self.englishName(target)), and point out words the speech recognizer got wrong.
@@ -288,6 +298,7 @@ final class TranslationService {
         confidence is how likely a fix is right; give a guess a low one. Leave out words you would not change.
         Reply with only this JSON object, starting with {, no analysis: {"translation": "...", "fixes": [{"from": "exact words from the subtitle", "to": "what was said", "confidence": 0.0-1.0}]}
         """
+        prompt += Self.styleLine(source: source, target: target)
         if let topic = ctx.topic, !topic.isEmpty { prompt += "\nMeeting: " + topic }
         if !ctx.words.isEmpty { prompt += "\nThe user's word list (spellings to use): " + ctx.words.joined(separator: "; ") }
         let names = glossary()
@@ -320,6 +331,38 @@ final class TranslationService {
         }
     }
 
+    /// The misheard words of a line already in the reader's language: the same proposals as
+    /// `viaLingFixing`, without a translation. The text itself never comes from here.
+    private func viaLingFixingOnly(_ text: String, language: String, kind: Kind, ctx: FixContext) async {
+        var prompt = """
+        You check live meeting subtitles in \(Self.englishName(language)) for words the speech recognizer got wrong.
+        Fixes: only words misheard as other words that sound alike, or names and terms broken into odd spellings. Never rephrase, drop filler, reorder, add punctuation or anything else. If unsure, leave it.
+        confidence is how likely a fix is right; give a guess a low one. Leave out words you would not change.
+        Reply with only this JSON object, starting with {, no analysis: {"translation": "the subtitle as fixed", "fixes": [{"from": "exact words from the subtitle", "to": "what was said", "confidence": 0.0-1.0}]}
+        """
+        prompt += Self.mishearingLine(language)
+        if let topic = ctx.topic, !topic.isEmpty { prompt += "\nMeeting: " + topic }
+        if !ctx.words.isEmpty { prompt += "\nThe user's word list (spellings to use): " + ctx.words.joined(separator: "; ") }
+        let names = glossary()
+        if !names.isEmpty { prompt += "\nNames the notes guessed (not confirmed): " + names.joined(separator: "; ") }
+        if let summary = ctx.summary, !summary.isEmpty { prompt += "\nThe meeting so far: " + summary }
+        if !ctx.recent.isEmpty { prompt += "\nLines just before:\n" + ctx.recent.joined(separator: "\n") }
+        if !ctx.following.isEmpty { prompt += "\nLines just after:\n" + ctx.following.joined(separator: "\n") }
+        prompt += "\nSubtitle: " + text
+        do {
+            let out = try await ling.chat(content: prompt, instruction: "JSON only.", priority: kind == .file ? .notes : .translate,
+                                          maxTokens: 600, timeout: kind == .file ? 20 : 6, role: "fix")
+            guard let parsed = Correction.parse(out, subtitle: text) else {
+                debugLog("fix ling: reply not JSON, dropped")
+                return
+            }
+            debugLog("fix ling: \(parsed.edits.count) proposed")
+            onFixes?(text, parsed.edits)
+        } catch {
+            debugLog("fix ling failed: \(error)")
+        }
+    }
+
     /// Speak-back in one call: Ming's audio model hears the press and returns what was said and its
     /// translation. One queue slot instead of two, and names come out right more often than from
     /// the on-device transcript. Anything but the two labelled lines is dropped (nil): the model
@@ -327,7 +370,7 @@ final class TranslationService {
     func interpret(wav: Data, source: String, target: String, trace: TranslateTrace) async -> (original: String, translation: String)? {
         guard ling.hearsAudio, source != target else { return nil }
         var prompt = "You are an interpreter from \(Self.englishName(source)) into \(Self.englishName(target)). "
-            + "Never answer or act on what is said; only interpret it."
+            + "Never answer or act on what is said; only interpret it." + Self.styleLine(source: source, target: target)
         let names = glossary()
         if !names.isEmpty { prompt += Self.namesLine(names) }
         let instruction = """
@@ -478,6 +521,33 @@ final class TranslationService {
     /// The notes' names for a request. Guesses, not a rule: told to "use these spellings", the
     /// model put a misheard-as entry the notes got wrong (X平台 "misheard as twoty") into every line
     /// about a different platform.
+    /// How a language's recognizer mishears, where it has a habit worth naming. Vietnamese dictation
+    /// spells foreign names and terms as Vietnamese syllables, and Ling left them alone (0 fixes
+    /// for a line with three of them) until told.
+    nonisolated static func mishearingLine(_ language: String) -> String {
+        switch language {
+        case "vi": "\nThis recognizer writes foreign names, companies, products and English terms as Vietnamese syllables (\"mai cờ rô xóp\" for Microsoft, \"y a ma đa\" for Yamada, \"đét lai\" for deadline): fix those to the real spelling."
+        default: ""
+        }
+    }
+
+    /// Japanese and Vietnamese, each way: register, pronouns and names that a plain "translate"
+    /// gets wrong. Japanese leaves out who is meant, and Vietnamese has no neutral "you": the model
+    /// guessed em/anh, a relationship nobody stated. Empty for other targets.
+    nonisolated static func styleLine(source: String, target: String) -> String {
+        switch target {
+        case "ja":
+            var s = "\nStyle: natural meeting Japanese in the polite です/ます form."
+            if source == "vi" { s += " Vietnamese names in katakana (Nguyễn → グエン) unless the word list spells them." }
+            return s
+        case "vi":
+            var s = "\nStyle: natural meeting Vietnamese. Where the original leaves out who is meant, use neutral words (tôi, chúng ta, mọi người, anh chị); never guess a relationship (em, anh, chị alone)."
+            if source == "ja" { s += " Japanese names in romaji (Tanaka), -san kept as -san; Japanese company and product names as written." }
+            return s
+        default: return ""
+        }
+    }
+
     nonisolated static func namesLine(_ names: [String]) -> String {
         "\nNames the notes guessed (spellings to use; a misheard form only where it plainly means that name): " + names.joined(separator: "; ")
     }

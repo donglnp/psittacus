@@ -4,6 +4,22 @@ import Testing
 @testable import Cicada
 
 @Suite struct VoiceReferenceTests {
+    @Test func olderRecordingServesOnlyTheLanguageItWasReadIn() {
+        // A Vietnamese recording speaking Japanese came out as noise: the text's language decides.
+        #expect(VoiceReference.textLanguage("Xin chào, tôi tên là Dũng. Hôm nay chúng ta xem kế hoạch ra mắt sản phẩm mới.") == "vi")
+        #expect(VoiceReference.textLanguage("皆さん、こんにちは。今日の会議では、新製品の発売計画について話し合います。") == "ja")
+        #expect(VoiceReference.textLanguage("大家好，我是这次会议的主持人。今天我们主要讨论新产品的上线计划。") == "zh")
+    }
+
+    @Test func everyRoomLanguageHasItsOwnPassage() {
+        let english = VoiceReference.passage(for: "en")
+        for (key, _) in VoiceCatalog.languages where key != "en" {
+            #expect(VoiceReference.passage(for: key) != english, "\(key)")
+        }
+        #expect(VoiceReference.reading(for: "ja") != nil)
+        #expect(VoiceReference.reading(for: "vi") == nil)
+    }
+
     /// `seconds` of silence, then `speech` seconds of a 200 Hz tone, then silence.
     private func clip(lead: Double, speech: Double, tail: Double, rate: Double = 16_000) -> [Float] {
         let quiet = { (s: Double) in [Float](repeating: 0.0005, count: Int(s * rate)) }

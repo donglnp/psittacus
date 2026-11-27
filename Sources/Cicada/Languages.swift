@@ -20,6 +20,8 @@ let sourceLanguages: [Lang] = [
     .init(name: "Français", locale: "fr-FR", code: "fr"),
     .init(name: "Deutsch", locale: "de-DE", code: "de"),
     .init(name: "Português", locale: "pt-BR", code: "pt"),
+    // Apple's meeting model has no Vietnamese: the dictation model hears it (`Recognition.dictationOnly`).
+    .init(name: "Tiếng Việt", locale: "vi-VN", code: "vi"),
 ]
 
 let targetLanguages: [Lang] = [
@@ -32,6 +34,7 @@ let targetLanguages: [Lang] = [
     .init(name: "Français", locale: "fr", code: "fr"),
     .init(name: "Deutsch", locale: "de", code: "de"),
     .init(name: "Português", locale: "pt", code: "pt"),
+    .init(name: "Tiếng Việt", locale: "vi", code: "vi"),
 ]
 
 /// Maps a system language identifier ("zh-Hans-CA", "en-CA", "zh-TW") to a translation code.

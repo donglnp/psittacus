@@ -1356,7 +1356,11 @@ final class ListenEngine {
     func translate(_ text: String, source: String, target: String? = nil,
                    kind: TranslationService.Kind = .sentence, trace: TranslateTrace? = nil) async -> String? {
         let target = target ?? resolvedTarget
-        if source == target { return text }
+        // The same language still goes to the translator: it checks the line for misheard words.
+        if source == target {
+            if kind != .draft { _ = await translator?.translate(text, source: source, target: target, kind: kind, trace: trace) }
+            return text
+        }
         let out = await translator?.translate(text, source: source, target: target, kind: kind, trace: trace)
         // A partial without a translation is fine while the AI service will translate the sentence.
         let coming = kind == .draft && translator?.ling.usable == true

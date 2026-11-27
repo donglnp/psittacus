@@ -51,6 +51,17 @@ import Testing
         #expect(LanguageDetector.score(conf: 0.8, chars: latin.count, text: latin, lang: japanese) == 0.8 * 0.75)
         #expect(LanguageDetector.score(conf: 0.8, chars: native.count, text: native, lang: japanese) == 0.8)
     }
+
+    @Test func vietnameseModelWritingNoToneMarksIsPenalised() {
+        let vietnamese = sourceLanguages.first { $0.code == "vi" }!
+        // Japanese or English heard by the Vietnamese model: Latin letters without the marks.
+        let foreign = "so ma su ka ra to ki o"
+        let native = "chúng ta chốt kế hoạch nhé"
+        #expect(LanguageDetector.score(conf: 0.8, chars: foreign.count, text: foreign, lang: vietnamese) == 0.8 * 0.75)
+        #expect(LanguageDetector.score(conf: 0.8, chars: native.count, text: native, lang: vietnamese) == 0.8)
+        // Too short to tell.
+        #expect(LanguageDetector.score(conf: 0.8, chars: 6, text: "ok vang", lang: vietnamese) == 0.8)
+    }
 }
 
 @Suite struct FollowSystemTests {

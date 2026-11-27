@@ -58,6 +58,13 @@ enum Recognition {
         return false
     }
 
+    /// Languages `SpeechTranscriber` doesn't know but the dictation model does (Vietnamese): heard
+    /// by `DictationTranscriber` on every device, and without the record's second recognizer.
+    static let dictationOnly: Set<String> = ["vi-VN"]
+
+    /// Whether `locale` is heard by the dictation model.
+    static func usesDictation(_ locale: String) -> Bool { dictationModel || dictationOnly.contains(locale) }
+
     /// Apple's on-device translation can be made outside a SwiftUI view only on 26 (`Translator.viaApple`).
     static var hasOnDeviceTranslation: Bool {
         if #available(macOS 26, *) { return true }
@@ -97,7 +104,7 @@ enum Recognition {
     /// The record's recognizer for `locale`, taking the same audio as the live one (`format`). Nil
     /// where there is none (`recordTrack`).
     static func startRecord(_ locale: String, format: AVAudioFormat) async throws -> RecordHearing? {
-        guard recordTrack, #available(macOS 26, *) else { return nil }
+        guard recordTrack, !dictationOnly.contains(locale), #available(macOS 26, *) else { return nil }
         return try await RecordTrack.start(locale, format: format)
     }
 
@@ -159,7 +166,12 @@ enum Recognition {
         if cloudOnly { return Set(sourceLanguages.map(\.locale)) }
         if !legacy, #available(macOS 26, *) {
             let installed = dictationModel ? await DictationTranscriber.installedLocales : await SpeechTranscriber.installedLocales
-            return Set(installed.map { $0.identifier(.bcp47) })
+            var ids = Set(installed.map { $0.identifier(.bcp47) })
+            if !dictationModel {
+                let dictation = Set(await DictationTranscriber.installedLocales.map { $0.identifier(.bcp47) })
+                ids.formUnion(dictationOnly.intersection(dictation))
+            }
+            return ids
         }
         return Set(sourceLanguages.map(\.locale).filter { LegacyStream.onDevice($0) })
     }
@@ -326,9 +338,9 @@ final class Analyzer: RecognitionStream, @unchecked Sendable {
                           attributeOptions: confidence ? [.transcriptionConfidence] : [])
     }
 
-    /// What recognizes `locale`: `SpeechTranscriber`, or the dictation model where that is missing (`Recognition.dictationModel`).
+    /// What recognizes `locale`: `SpeechTranscriber`, or the dictation model where that is missing (`Recognition.usesDictation`).
     static func module(_ locale: String, drafts: Bool = false, confidence: Bool = false) -> any SpeechModule {
-        guard Recognition.dictationModel else { return transcriber(locale, drafts: drafts, confidence: confidence) }
+        guard Recognition.usesDictation(locale) else { return transcriber(locale, drafts: drafts, confidence: confidence) }
         // .farField: the room is heard from across the table. .frequentFinalization: sentences
         // come back finished about as often as SpeechTranscriber's.
         return DictationTranscriber(locale: Locale(identifier: locale), contentHints: [.farField], transcriptionOptions: [.punctuation],

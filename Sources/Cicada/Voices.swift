@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import NaturalLanguage
 
 // MARK: - Catalog
 
@@ -39,6 +40,7 @@ enum VoiceCatalog {
     static let languages: [(key: String, title: String)] = [
         ("en", "English"), ("zh", "中文"), ("ja", "日本語"), ("ko", "한국어"),
         ("es", "Español"), ("fr", "Français"), ("de", "Deutsch"), ("pt", "Português"),
+        ("vi", "Tiếng Việt"),
     ]
 
     static func key(for code: String) -> String {
@@ -118,6 +120,7 @@ enum VoiceCatalog {
         case "fr": "Merci à tous. Regardons ensemble le calendrier de lancement."
         case "de": "Danke an alle. Schauen wir uns den Zeitplan für den Start an."
         case "pt": "Obrigado a todos. Vamos ver o cronograma de lançamento."
+        case "vi": "Cảm ơn mọi người. Chúng ta cùng xem lịch ra mắt nhé."
         default: "Thanks everyone. Let's look at the launch timeline and decide who owns the microphone tests."
         }
     }
@@ -156,24 +159,88 @@ enum VoiceReference {
     }
 
     static func save(wav: URL, text: String) throws {
+        try save(wav: wav, text: text, audio: audioURL, transcript: textURL)
+    }
+
+    static func remove() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    // MARK: One per language
+
+    // Ming speaks a language well only from a recording in that language: a Vietnamese recording
+    // speaking Japanese came out as noise (3% understood in the speak test), a Japanese one 97%
+    // (2026-11). So each language the room hears keeps its own, in `voice/<key>/`; the single older
+    // recording at the top still serves the language it was read in.
+
+    static func audioURL(for language: String) -> URL { languageFolder(language).appendingPathComponent("reference.wav") }
+    static func textURL(for language: String) -> URL { languageFolder(language).appendingPathComponent("reference.txt") }
+    private static func languageFolder(_ language: String) -> URL { folder.appendingPathComponent(VoiceCatalog.key(for: language)) }
+
+    /// The recording `language` is spoken from: its own, else the older one when it was read in that language.
+    static func source(for language: String) -> (audio: URL, text: String)? {
         let fm = FileManager.default
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-        if fm.fileExists(atPath: audioURL.path) { try fm.removeItem(at: audioURL) }
-        try fm.copyItem(at: wav, to: audioURL)
-        trim(audioURL)
-        try Data(text.utf8).write(to: textURL)
-        for url in [audioURL, textURL] {
+        if fm.fileExists(atPath: audioURL(for: language).path),
+           let t = try? String(contentsOf: textURL(for: language), encoding: .utf8), !t.isEmpty {
+            return (audioURL(for: language), t)
+        }
+        if exists, let t = text, textLanguage(t) == VoiceCatalog.key(for: language) { return (audioURL, t) }
+        return nil
+    }
+
+    static func exists(for language: String) -> Bool { source(for: language) != nil }
+
+    static func duration(for language: String) -> Double {
+        guard let s = source(for: language), let f = try? AVAudioFile(forReading: s.audio) else { return 0 }
+        return Double(f.length) / f.fileFormat.sampleRate
+    }
+
+    /// What Ming needs to speak `language` in the user's voice.
+    static func reference(for language: String) -> (audio: String, text: String)? {
+        #if !CICADA_IOS
+        trimSaved()
+        #endif
+        guard let s = source(for: language), let data = try? Data(contentsOf: s.audio) else { return nil }
+        return ("data:audio/wav;base64," + data.base64EncodedString(), s.text)
+    }
+
+    static func save(wav: URL, text: String, language: String) throws {
+        try save(wav: wav, text: text, audio: audioURL(for: language), transcript: textURL(for: language))
+    }
+
+    /// Removes `language`'s recording, and the older one too when that is what it was using.
+    static func remove(for language: String) {
+        if source(for: language)?.audio == audioURL {
+            try? FileManager.default.removeItem(at: audioURL)
+            try? FileManager.default.removeItem(at: textURL)
+        }
+        try? FileManager.default.removeItem(at: languageFolder(language))
+    }
+
+    /// The language a recording's text is in, as a `VoiceCatalog` key; nil when it can't tell.
+    static func textLanguage(_ text: String) -> String? {
+        let r = NLLanguageRecognizer()
+        r.processString(text)
+        guard let code = r.dominantLanguage?.rawValue else { return nil }
+        return VoiceCatalog.key(for: code)
+    }
+
+    private static func save(wav: URL, text: String, audio: URL, transcript: URL) throws {
+        let fm = FileManager.default
+        let dir = audio.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for d in Set([folder.path, dir.path]) { try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: d) }
+        if fm.fileExists(atPath: audio.path) { try fm.removeItem(at: audio) }
+        try fm.copyItem(at: wav, to: audio)
+        trim(audio)
+        try Data(text.utf8).write(to: transcript)
+        for url in [audio, transcript] {
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             var u = url
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? u.setResourceValues(values)
         }
-    }
-
-    static func remove() {
-        try? FileManager.default.removeItem(at: folder)
     }
 
     // MARK: Pace
@@ -290,25 +357,55 @@ enum VoiceReference {
                     sampleRate: f.processingFormat.sampleRate)
     }
 
-    private static var savedPace: (date: Date, slow: Bool)?
+    private static var savedPace: [String: (date: Date, slow: Bool)] = [:]
 
     /// The saved recording is read too slowly (worked out once per recording).
-    static var savedIsSlow: Bool {
-        guard let date = (try? audioURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+    static var savedIsSlow: Bool { isSlow(audio: audioURL, text: text) }
+
+    /// `language`'s recording is read too slowly.
+    static func savedIsSlow(for language: String) -> Bool {
+        guard let s = source(for: language) else { return false }
+        return isSlow(audio: s.audio, text: s.text)
+    }
+
+    private static func isSlow(audio: URL, text: String?) -> Bool {
+        guard let date = (try? audio.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
               let text else { return false }
-        if let c = savedPace, c.date == date { return c.slow }
-        let slow = pace(of: audioURL, text: text).map { isSlow(text: text, pace: $0) } ?? false
-        savedPace = (date, slow)
+        if let c = savedPace[audio.path], c.date == date { return c.slow }
+        let slow = pace(of: audio, text: text).map { isSlow(text: text, pace: $0) } ?? false
+        savedPace[audio.path] = (date, slow)
         return slow
     }
     #endif
 
-    /// The passage to read, in the user's own language.
+    /// The passage to read, in the language the clone will speak.
     static func passage(for locale: String) -> String {
         switch VoiceCatalog.key(for: locale) {
         case "zh": "大家好，我是这次会议的主持人。今天我们主要讨论新产品的上线计划，包括时间安排、测试范围和市场推广。请大家先看一下屏幕上的议程。"
         case "ja": "皆さん、こんにちは。今日の会議では、新製品の発売計画について話し合います。スケジュール、テストの範囲、そしてマーケティングについて順番に確認しましょう。"
+        case "ko": "안녕하세요, 여러분. 오늘 회의에서는 신제품 출시 계획을 논의하겠습니다. 일정과 테스트 범위, 그리고 마케팅을 차례대로 확인해 봅시다."
+        case "es": "Hola a todos, gracias por venir. Hoy vamos a revisar el plan de lanzamiento del nuevo producto: el calendario, lo que falta probar y cómo lo vamos a comunicar."
+        case "fr": "Bonjour à tous, merci d'être là. Aujourd'hui, nous passons en revue le plan de lancement du nouveau produit : le calendrier, les tests restants et la communication."
+        case "de": "Hallo zusammen, danke fürs Kommen. Heute gehen wir den Startplan für das neue Produkt durch: den Zeitplan, die offenen Tests und wie wir es bekannt machen."
+        case "pt": "Olá a todos, obrigado por virem. Hoje vamos rever o plano de lançamento do novo produto: o cronograma, o que ainda falta testar e como vamos divulgá-lo."
+        case "vi": "Xin chào mọi người, cảm ơn đã tham gia. Hôm nay chúng ta cùng xem kế hoạch ra mắt sản phẩm mới: lịch trình, những gì còn phải kiểm thử và cách giới thiệu đến khách hàng. Trước tiên, mời mọi người xem chương trình họp trên màn hình."
         default: "Hello everyone, thanks for joining. Today we'll walk through the launch plan for the new product: the schedule, what we still need to test, and how we'll tell people about it. Let's start with the agenda on the screen."
+        }
+    }
+
+    /// How to read `passage` for someone who doesn't read its script; nil where Latin letters need none.
+    /// `own`: the reader's language, for a spelling in its letters (Vietnamese reads romaji wrongly:
+    /// "tsu", "shi", "ji" aren't its sounds).
+    static func reading(for locale: String, own: String? = nil) -> String? {
+        let key = VoiceCatalog.key(for: locale)
+        if key == "ja", own.map(VoiceCatalog.key) == "vi" {
+            return "Mi-na-xan, kôn-ni-chi-oa. Kiô nô cai-ghi đê oa, xin-xê-hin nô hát-xư-bai kê-ca-cư ni chư-i-tê ha-na-xi-a-i-mát. Xư-kê-giu-rư, tê-xư-tô nô han-i, xô-xi-tê ma-kê-tin-gư ni chư-i-tê giun-ban ni ca-cư-nin xi-ma-xô."
+        }
+        return switch key {
+        case "ja": "Minasan, konnichiwa. Kyō no kaigi de wa, shinseihin no hatsubai keikaku ni tsuite hanashiaimasu. Sukejūru, tesuto no han'i, soshite māketingu ni tsuite junban ni kakunin shimashō."
+        case "zh": "Dàjiā hǎo, wǒ shì zhè cì huìyì de zhǔchírén. Jīntiān wǒmen zhǔyào tǎolùn xīn chǎnpǐn de shàngxiàn jìhuà, bāokuò shíjiān ānpái, cèshì fànwéi hé shìchǎng tuīguǎng. Qǐng dàjiā xiān kàn yíxià píngmù shàng de yìchéng."
+        case "ko": "Annyeonghaseyo, yeoreobun. Oneul hoeuieseoneun sinjepum chulsi gyehoegeul nonuihagetseumnida. Iljeonggwa teseuteu beomwi, geurigo maketingeul charyedaero hwaginhae bopsida."
+        default: nil
         }
     }
 }
@@ -339,11 +436,23 @@ final class VoiceRecorder: ObservableObject {
     private(set) var url = FileManager.default.temporaryDirectory.appendingPathComponent("livesubs-voice-\(UUID().uuidString).wav")
     private let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
     private var locale = "zh-CN"
+    /// The passage being read: the reference text when the recognizer makes little of a reading in
+    /// a language the user doesn't speak well.
+    private var passage: String?
 
     /// `device`: the real mic; the system default may be the virtual mic while speaking is on.
-    func start(locale: String, device: OutputDevice?) {
+    /// The passage is in a language the user doesn't speak: its text is the reference (the recognizer
+    /// hears a learner's reading badly), and a slow reading is kept with a warning, not refused.
+    private var foreign = false
+    /// Read slower than the clone should speak; kept anyway (`foreign`).
+    @Published private(set) var slow = false
+
+    func start(locale: String, device: OutputDevice?, passage: String? = nil, foreign: Bool = false) {
         stopEngine()
         self.locale = locale
+        self.passage = passage
+        self.foreign = foreign
+        slow = false
         transcript = ""
         try? FileManager.default.removeItem(at: url)
         let input = engine.inputNode
@@ -408,14 +517,25 @@ final class VoiceRecorder: ObservableObject {
             return
         }
         phase = .checking
-        let url = url, locale = locale
+        let url = url, locale = locale, passage = passage, foreign = foreign
         Task {
-            let text = await Self.transcribe(url, locale: locale)
+            var text = await Self.transcribe(url, locale: locale)
+            // Heard too little (or a learner reading), but there was speech: the passage is what was read.
+            if foreign || text.count < 6 || Double(text.count) < Double(passage?.count ?? 0) * 0.3,
+               let passage, VoiceReference.pace(of: url, text: passage) != nil {
+                debugLog("voice clone: recognizer heard \(text.count) chars, using the passage")
+                text = passage
+            }
             self.transcript = text
             guard text.count >= 6 else { self.phase = .failed(L("没听清录音内容，请换个安静的地方再录一次")); return }
             let pace = VoiceReference.pace(of: url, text: text)
             debugLog("voice clone: \(text.count) chars, pace \(pace.map { String(format: "%.1f", $0) } ?? "-")/s")
             if let pace, VoiceReference.isSlow(text: text, pace: pace) {
+                if foreign {
+                    self.slow = true
+                    self.phase = .ready
+                    return
+                }
                 self.phase = .failed(L("读得有点慢，克隆的声音也会这么慢。请用平时说话的语速再录一次"))
                 return
             }

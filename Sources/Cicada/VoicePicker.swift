@@ -176,7 +176,7 @@ struct VoiceSection: View {
 
     @ViewBuilder
     private var cloneRow: some View {
-        let has = VoiceReference.exists && cloneVersion >= 0
+        let has = VoiceReference.exists(for: language) && cloneVersion >= 0
         let selected = chosen == "clone"
         if !ling.provider.clones {
             HStack(spacing: 10) {
@@ -209,12 +209,12 @@ struct VoiceSection: View {
                 Text("我自己的声音").font(.system(size: 13, weight: .semibold))
                 if has {
                     HStack(spacing: 4) {
-                        Text("已录 \(Int(VoiceReference.duration.rounded())) 秒 · \(VoiceReference.savedIsSlow ? L("读得偏慢") : cloneNote)")
+                        Text("已录 \(Int(VoiceReference.duration(for: language).rounded())) 秒 · \(VoiceReference.savedIsSlow(for: language) ? L("读得偏慢") : cloneNote)")
                         Text("·")
                         Button("重录") { recording = true }.buttonStyle(.plain).underline()
                         Button("删除") {
-                            VoiceReference.remove()
-                            for (k, v) in settings.speakVoices where v == "clone" { settings.speakVoices[k] = nil }
+                            VoiceReference.remove(for: language)
+                            if settings.speakVoices[current] == "clone" { settings.speakVoices[current] = nil }
                             cloneVersion += 1
                         }
                         .buttonStyle(.plain).underline()
@@ -277,6 +277,11 @@ struct VoiceCloneSheet: View {
     @State private var clonePlaying = false
 
     private var ownLocale: String { settings.speakFromLang.locale }
+    /// The passage is read in the language the clone will speak (`VoiceReference`), and heard by its model.
+    private var readLocale: String { speakLocale(forLanguage: language) }
+    private var passage: String { VoiceReference.passage(for: language) }
+    /// Not the user's own language: they read it as best they can, with its romanization below.
+    private var foreign: Bool { VoiceCatalog.key(for: ownLocale) != VoiceCatalog.key(for: language) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -297,15 +302,25 @@ struct VoiceCloneSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("录制你的声音").font(.system(size: 18, weight: .bold))
-                Text("请用平时开会的自然语气朗读以下段落，约 15 秒，在安静环境下录制效果最佳。")
-                    .font(.system(size: 13)).foregroundStyle(Palette.secondary)
+                Group {
+                    if foreign {
+                        Text("对方听\(targetTitle)，请用\(targetTitle)朗读，约 15 秒。读不标准也没关系，学的是你的音色。")
+                    } else {
+                        Text("请用平时开会的自然语气朗读以下段落，约 15 秒，在安静环境下录制效果最佳。")
+                    }
+                }
+                .font(.system(size: 13)).foregroundStyle(Palette.secondary)
             }
-            Text(VoiceReference.passage(for: ownLocale))
-                .font(.system(size: 16)).lineSpacing(7)
-                .padding(.horizontal, 20).padding(.vertical, 16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Palette.raised))
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(passage).font(.system(size: 16)).lineSpacing(7)
+                if foreign, let reading = VoiceReference.reading(for: language, own: ownLocale) {
+                    Text(reading).font(.system(size: 12)).lineSpacing(4).foregroundStyle(Palette.tertiary)
+                }
+            }
+            .padding(.horizontal, 20).padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Palette.raised))
+            .textSelection(.enabled)
             meter
             Toggle(isOn: $consent) {
                 Text("这是我自己的声音。只在我说话时用它替我翻译。").font(.system(size: 12)).foregroundStyle(Palette.secondary)
@@ -323,7 +338,7 @@ struct VoiceCloneSheet: View {
                     HStack(spacing: 8) { Spinner(size: 14); Text("正在听写…").font(.system(size: 12)).foregroundStyle(Palette.secondary) }
                 default:
                     SoftButton(recorder.phase == .idle ? L("开始录") : L("再录一次"), dark: true) {
-                        recorder.start(locale: ownLocale, device: model.systemMic.recordingDevice)
+                        recorder.start(locale: readLocale, device: model.systemMic.recordingDevice, passage: passage, foreign: foreign)
                     }
                     .disabled(!consent)
                 }
@@ -375,10 +390,13 @@ struct VoiceCloneSheet: View {
             if !model.ling.clones {
                 Text("需先在“AI 服务”中填入 Ling key，才能使用你自己的声音。").font(.system(size: 12)).foregroundStyle(Palette.error)
             }
+            if recorder.slow {
+                Text(L("读得有点慢，克隆的声音也会这么慢。请用平时说话的语速再录一次")).font(.system(size: 12)).foregroundStyle(Palette.error)
+            }
             Text("听起来不像或有杂音？换个安静的地方重录一次。录音仅保存在本机，可随时删除。")
                 .font(.system(size: 12)).foregroundStyle(Palette.tertiary)
             HStack {
-                SoftButton(L("重录")) { player?.stop(); recorder.start(locale: ownLocale, device: model.systemMic.recordingDevice) }
+                SoftButton(L("重录")) { player?.stop(); recorder.start(locale: readLocale, device: model.systemMic.recordingDevice, passage: passage, foreign: foreign) }
                 Spacer()
                 SoftButton(L("用这个声音"), dark: true) { save() }
             }
@@ -439,7 +457,7 @@ struct VoiceCloneSheet: View {
 
     private func save() {
         do {
-            try VoiceReference.save(wav: recorder.url, text: recorder.transcript)
+            try VoiceReference.save(wav: recorder.url, text: recorder.transcript, language: language)
             debugLog("voice clone saved \(Int(recorder.seconds)) s")
             onDone(true)
         } catch {

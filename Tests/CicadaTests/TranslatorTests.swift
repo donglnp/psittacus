@@ -3,6 +3,16 @@ import Testing
 @testable import Cicada
 
 @Suite struct TranslatorTests {
+    @Test func japaneseAndVietnameseGetAStyleLine() {
+        #expect(TranslationService.styleLine(source: "vi", target: "ja").contains("です/ます"))
+        #expect(TranslationService.styleLine(source: "vi", target: "ja").contains("katakana"))
+        #expect(!TranslationService.styleLine(source: "en", target: "ja").contains("katakana"))
+        #expect(TranslationService.styleLine(source: "ja", target: "vi").contains("romaji"))
+        #expect(TranslationService.styleLine(source: "auto", target: "vi").contains("chúng ta"))
+        #expect(TranslationService.styleLine(source: "ja", target: "en").isEmpty)
+        #expect(TranslationService.styleLine(source: "vi", target: "zh-CN").isEmpty)
+    }
+
     @Test func remarkInsteadOfTranslationIsDropped() {
         // Issue #2: Ling commented on a garbled line and the remark became the subtitle.
         let reply = "The subtitle appears to be a mix of Chinese and heavily garbled English (likely from poor audio or ASR errors). Here is the best-effort translation:"

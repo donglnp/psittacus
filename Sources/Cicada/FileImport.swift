@@ -222,18 +222,31 @@ final class FileImporter: ObservableObject {
             }
             // `Recognition.host`: the iOS simulator's stand-in recognizer takes a stream, not a file.
             if !Recognition.legacy, !Recognition.cloudOnly, Recognition.host == nil, #available(macOS 26, *) {
-                let transcriber = SpeechTranscriber(locale: Locale(identifier: lang.locale), transcriptionOptions: [],
-                                                    reportingOptions: [], attributeOptions: [.audioTimeRange])
+                // Vietnamese has only the dictation model (`Recognition.usesDictation`).
+                let module = Analyzer.module(lang.locale)
                 let file = try AVAudioFile(forReading: pcm)
-                let analyzer = try await SpeechAnalyzer(inputAudioFile: file, modules: [transcriber], finishAfterFile: true)
+                let analyzer = try await SpeechAnalyzer(inputAudioFile: file, modules: [module], finishAfterFile: true)
                 self.analyzer = analyzer
-                for try await result in transcriber.results {
-                    guard !Task.isCancelled, store.session(job.id) != nil else { break }
-                    heard = CMTimeGetSeconds(result.range.end)
-                    let pieces = result.text.runs.map { run in
-                        (String(result.text[run.range].characters), run.audioTimeRange.map { CMTimeGetSeconds($0.start) })
+                let results: AsyncThrowingStream<(AttributedString, CMTimeRange), Error> = AsyncThrowingStream { out in
+                    let reader = Task {
+                        do {
+                            if let t = module as? SpeechTranscriber {
+                                for try await r in t.results where r.isFinal { out.yield((r.text, r.range)) }
+                            } else if let d = module as? DictationTranscriber {
+                                for try await r in d.results where r.isFinal { out.yield((r.text, r.range)) }
+                            }
+                            out.finish()
+                        } catch { out.finish(throwing: error) }
                     }
-                    add(Self.sentences(pieces, start: CMTimeGetSeconds(result.range.start)), CMTimeGetSeconds(result.range.end), nil, nil)
+                    out.onTermination = { _ in reader.cancel() }
+                }
+                for try await (text, range) in results {
+                    guard !Task.isCancelled, store.session(job.id) != nil else { break }
+                    heard = CMTimeGetSeconds(range.end)
+                    let pieces = text.runs.map { run in
+                        (String(text[run.range].characters), run.audioTimeRange.map { CMTimeGetSeconds($0.start) })
+                    }
+                    add(Self.sentences(pieces, start: CMTimeGetSeconds(range.start)), CMTimeGetSeconds(range.end), nil, nil)
                 }
                 _ = analyzer
             } else {

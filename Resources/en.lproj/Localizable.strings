@@ -753,6 +753,7 @@
 "法语" = "French";
 "德语" = "German";
 "葡语" = "Portuguese";
+"越南语" = "Vietnamese";
 
 /* RecordTitle */
 "回车保存，Esc 取消" = "Return to save, Esc to cancel";
@@ -1655,3 +1656,4 @@
 /* iOS: playback */
 "播放进度" = "Playback position";
 "本场 %lld / %lld" = "This meeting %lld / %lld";
+"对方听%@，请用%@朗读，约 15 秒。读不标准也没关系，学的是你的音色。" = "They hear %@, so read it in %@, about 15 s. It needn't be perfect: what it learns is your voice.";
